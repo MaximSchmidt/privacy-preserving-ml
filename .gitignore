@@ -221,5 +221,10 @@ __marimo__/
 
 # my own stuff
 data/*
-arx/*
+arx/bin/
+arx/lib/
+*.class
+arx/diabetes.deid
+.vscode*
+results/*
 
