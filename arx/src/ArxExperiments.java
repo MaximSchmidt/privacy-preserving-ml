@@ -1,11 +1,15 @@
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 import org.deidentifier.arx.*;
 import org.deidentifier.arx.AttributeType.Hierarchy;
+import org.deidentifier.arx.criteria.DistinctLDiversity;
+import org.deidentifier.arx.criteria.EqualDistanceTCloseness;
 import org.deidentifier.arx.criteria.KAnonymity;
 import org.deidentifier.arx.metric.Metric;
 
@@ -15,9 +19,22 @@ public class ArxExperiments {
 
         int[] kValues = {2, 5, 10, 20};
 
+        List<Experiment> experiments = new ArrayList<>();
+        for (int k : kValues) {
+            experiments.add(new Experiment(k, null, null));
+        }
+        for (int k : new int[]{5, 10}) {
+            for (int l : new int[]{2, 3}) {
+                for (double t : new double[]{0.7, 0.5}) {
+                    experiments.add(new Experiment(k, l, t));
+                }
+            }
+        }
+
         String[] qis = {
             "age", "gender", "race", "time_in_hospital"
         };
+        String sensitiveAttribute = "discharge_disposition_id";
 
         Path outputDir = Path.of("results");
         Files.createDirectories(outputDir);
@@ -25,15 +42,32 @@ public class ArxExperiments {
         StringBuilder results = new StringBuilder();
 
         results.append(
-            "k,status,total_rows,suppressed_rows," +
+            "k,l,t,status,total_rows,suppressed_rows," +
             "suppression_pct,age_level,gender_level," +
             "race_level,time_in_hospital_level," +
             "information_loss_raw,output_file\n"
         );
 
-        for (int k : kValues) {
+        for (Experiment experiment : experiments) {
+            int k = experiment.k();
+            Integer l = experiment.l();
+            Double t = experiment.t();
+            String parameterColumns = k + ","
+                + (l == null ? "" : l.toString()) + ","
+                + (t == null ? "" : t.toString());
 
-            System.out.println("\n--- k = " + k + " ---");
+            String experimentId = "k" + k;
+            if (l != null) {
+                experimentId += "_l" + l;
+            }
+            if (t != null) {
+                experimentId += "_t" + t;
+            }
+            Path outputFile = outputDir.resolve(
+                "diabetes_train_" + experimentId + ".csv"
+            );
+
+            System.out.println("\n--- " + experimentId + " ---");
 
             Data data = Data.create(
                 "data/diabetes_train.csv",
@@ -57,16 +91,28 @@ public class ArxExperiments {
             }
 
             for (String attribute : new String[]{
-                "discharge_disposition_id", "number_inpatient",
+                "number_inpatient",
                 "num_medications", "num_lab_procedures", "readmitted_30d"
             }) {
                 data.getDefinition().setAttributeType(
                     attribute, AttributeType.INSENSITIVE_ATTRIBUTE
                 );
             }
+            data.getDefinition().setAttributeType(
+                sensitiveAttribute,
+                l != null || t != null
+                    ? AttributeType.SENSITIVE_ATTRIBUTE
+                    : AttributeType.INSENSITIVE_ATTRIBUTE
+            );
 
             ARXConfiguration config = ARXConfiguration.create();
             config.addPrivacyModel(new KAnonymity(k));
+            if (l != null) {
+                config.addPrivacyModel(new DistinctLDiversity(sensitiveAttribute, l));
+            }
+            if (t != null) {
+                config.addPrivacyModel(new EqualDistanceTCloseness(sensitiveAttribute, t));
+            }
             config.setSuppressionLimit(0.05);
             config.setQualityModel(Metric.createLossMetric());
 
@@ -75,9 +121,11 @@ public class ArxExperiments {
             if (!result.isResultAvailable()) {
                 System.out.println("Keine Lösung gefunden");
 
-                results.append(k)
+                Files.deleteIfExists(outputFile);
+                results.append(parameterColumns)
                     .append(",no_solution,,,,,,,,,\n");
 
+                data.getHandle().release();
                 continue;
             }
 
@@ -104,13 +152,9 @@ public class ArxExperiments {
             String informationLoss =
                 optimum.getLowestScore().toString();
 
-            Path outputFile = outputDir.resolve(
-                "diabetes_train_k" + k + ".csv"
-            );
-
             output.save(outputFile.toString(), ',');
 
-            results.append(k).append(",success,")
+            results.append(parameterColumns).append(",success,")
                 .append(total).append(",")
                 .append(suppressed).append(",")
                 .append(String.format(
@@ -143,6 +187,7 @@ public class ArxExperiments {
             );
 
             System.out.println("Gespeichert: " + outputFile);
+            data.getHandle().release();
         }
 
         Path summaryFile = outputDir.resolve("k_experiments.csv");
@@ -157,6 +202,8 @@ public class ArxExperiments {
             "\nErgebnistabelle gespeichert: " + summaryFile
         );
     }
+
+    private record Experiment(int k, Integer l, Double t) {}
 
     private static String csvEscape(String value) {
         return "\"" + value.replace("\"", "\"\"") + "\"";
